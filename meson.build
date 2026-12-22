@@ -1,7 +1,7 @@
 project('MotionMask', 'cpp',
         version: '2.1.0',
         default_options: ['cpp_std=c++14', 'buildtype=release'],
-        meson_version: '>=0.48')
+        meson_version: '>=0.51')
 
 
 cxx = meson.get_compiler('cpp')
@@ -71,9 +71,28 @@ elif host_cpu_family == 'aarch64'
   kernel_sources += 'src/kernels_neon.cpp'
 endif
 
+# Prefer system VapourSynth headers, fall back to the vendored API 4 headers.
+system_vs_dep = dependency('vapoursynth', version: '>=55', required: false)
+if system_vs_dep.found()
+  vapoursynth_dep = system_vs_dep.partial_dependency(includes: true, compile_args: true)
+else
+  vapoursynth_dep = declare_dependency(include_directories: include_directories('include/vapoursynth'))
+endif
+
 deps = [
-  dependency('vapoursynth', version: '>=55').partial_dependency(includes: true, compile_args: true),
+  vapoursynth_dep,
 ]
+
+# VapourSynth only autoloads *.dylib on macOS, while Meson defaults to *.so for modules.
+suffix = host_system == 'darwin' ? 'dylib' : []
+
+if get_option('python_package')
+  # Same layout as the VapourSynth PyPI package autoloads from: site-packages/vapoursynth/plugins
+  py = import('python').find_installation(pure: false)
+  install_dir = join_paths(py.get_install_dir(), 'vapoursynth', 'plugins')
+else
+  install_dir = join_paths(get_option('prefix'), get_option('libdir'))
+endif
 
 shared_module('motionmask',
               sources + kernel_sources,
@@ -82,7 +101,9 @@ shared_module('motionmask',
               link_args: ldflags,
               gnu_symbol_visibility: 'hidden',
               cpp_args: cflags,
-              install: true)
+              name_suffix: suffix,
+              install: true,
+              install_dir: install_dir)
 
 # SIMD kernels against the C++ ones: meson test -C build
 kernel_test = executable('kernel_test',
