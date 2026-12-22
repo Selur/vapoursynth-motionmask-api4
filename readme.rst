@@ -16,7 +16,7 @@ Usage
 =====
 ::
 
-    motionmask.MotionMask(vnode clip,[int[] planes=all, int[] th1=[10, 10, 10], int[] th2=[10, 10, 10], int tht=10, int sc_value=0])
+    motionmask.MotionMask(vnode clip,[int[] planes=all, int[] th1=[10, 10, 10], int[] th2=[10, 10, 10], int tht=10, int sc_value=0, int opt=-1])
 
 
 Parameters:
@@ -35,6 +35,8 @@ Parameters:
         Any output pixels greater than *th2* will become the maximum
         value allowed by the format.
 
+        If *th1* is greater than *th2*, *th1* takes precedence.
+
         Default: 10 for the first plane, and same as the previous
         plane for the others.
 
@@ -52,6 +54,13 @@ Parameters:
         0 and 255.
 
         Default: 0.
+
+    *opt*
+        Instruction set: -1 = fastest available, 0 = C++, 1 = SSE2,
+        2 = AVX2, 3 = NEON. An instruction set that the CPU lacks is an
+        error.
+
+        Default: -1.
 
 
 Compilation

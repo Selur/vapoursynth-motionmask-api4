@@ -4,55 +4,10 @@
 #include <cstdlib>
 #include <cstring>
 
-#ifdef MOTIONMASK_X86
-#include <emmintrin.h>
-#endif
-
 #include <VapourSynth4.h>
 #include <VSHelper4.h>
 
-
-template <typename PixelType>
-static uint64_t sad_c_op(const uint8_t *_pSrc1, const uint8_t *_pSrc2, ptrdiff_t nPitch, int nWidth, int nHeight) {
-    const PixelType *pSrc1 = (const PixelType *)_pSrc1;
-    const PixelType *pSrc2 = (const PixelType *)_pSrc2;
-    nPitch /= sizeof(PixelType);
-
-    uint64_t nSad = 0;
-    for (int y = 0; y < nHeight; y++) {
-        unsigned int nSad32 = 0;
-        for (int x = 0; x < nWidth; x++)
-            nSad32 += std::abs(pSrc1[x] - pSrc2[x]);
-        nSad += nSad32; // avoid overflow for big frames
-        pSrc1 += nPitch;
-        pSrc2 += nPitch;
-    }
-    return nSad;
-}
-
-
-template <typename PixelType>
-static void mask_c_op(uint8_t *_pDst, const uint8_t *_pSrc1, const uint8_t *_pSrc2, ptrdiff_t nPitch, int nLowThreshold, int nHighThreshold, int nWidth, int nHeight, int pixel_max) {
-    const PixelType *pSrc1 = (const PixelType *)_pSrc1;
-    const PixelType *pSrc2 = (const PixelType *)_pSrc2;
-    PixelType *pDst = (PixelType *)_pDst;
-    nPitch /= sizeof(PixelType);
-
-    for (int y = 0; y < nHeight; y++) {
-        for (int x = 0; x < nWidth; x++) {
-            int diff = std::abs(pSrc1[x] - pSrc2[x]);
-            if (diff <= nLowThreshold)
-                pDst[x] = 0;
-            else if (diff > nHighThreshold)
-                pDst[x] = pixel_max;
-            else
-                pDst[x] = diff;
-        }
-        pDst += nPitch;
-        pSrc1 += nPitch;
-        pSrc2 += nPitch;
-    }
-}
+#include "kernels.h"
 
 
 template <typename PixelType>
@@ -68,78 +23,6 @@ static void memset_c_op(uint8_t *_pDst, int value, size_t num_values) {
 }
 
 
-#ifdef MOTIONMASK_X86
-
-static uint64_t sad_sse2_op(const uint8_t *pSrc1, const uint8_t *pSrc2, ptrdiff_t nPitch, int nWidth, int nHeight) {
-    uint64_t sad = 0; // avoid overflow
-    int wMod16 = (nWidth / 16) * 16;
-    auto pSrc1Save = pSrc1;
-    auto pSrc2Save = pSrc2;
-    for (int j = 0; j < nHeight; ++j) {
-        __m128i acc = _mm_setzero_si128();
-        for (int i = 0; i < wMod16; i += 16) {
-            auto src1 = _mm_load_si128((const __m128i *)(pSrc1 + i));
-            auto src2 = _mm_load_si128((const __m128i *)(pSrc2 + i));
-
-            acc = _mm_add_epi32(acc, _mm_sad_epu8(src1, src2));
-        }
-        auto idk = _mm_castps_si128(_mm_movehl_ps(_mm_setzero_ps(), _mm_castsi128_ps(acc)));
-        auto sum = _mm_add_epi32(acc, idk);
-        unsigned sad32 = _mm_cvtsi128_si32(sum);
-        sad += sad32;
-        pSrc1 += nPitch;
-        pSrc2 += nPitch;
-    }
-
-    if (nWidth > wMod16) {
-        sad += sad_c_op<uint8_t>(pSrc1Save + wMod16, pSrc2Save + wMod16, nPitch, nWidth - wMod16, nHeight);
-    }
-    return sad;
-}
-
-
-static void mask_sse2_op(uint8_t *pDst, const uint8_t *pSrc1, const uint8_t *pSrc2, ptrdiff_t nPitch, int nLowThreshold, int nHighThreshold, int nWidth, int nHeight, int pixel_max) {
-    int wMod16 = (nWidth / 16) * 16;
-    auto pDstSave = pDst;
-    auto pSrc1Save = pSrc1;
-    auto pSrc2Save = pSrc2;
-
-    auto v128 = _mm_set1_epi32(0x80808080);
-    auto lowThresh = _mm_set1_epi8(nLowThreshold);
-    auto highThresh = _mm_set1_epi8(nHighThreshold);
-    lowThresh = _mm_sub_epi8(lowThresh, v128);
-    highThresh = _mm_sub_epi8(highThresh, v128);
-
-    for (int j = 0; j < nHeight; ++j) {
-        for (int i = 0; i < wMod16; i += 16) {
-            auto dst1 = _mm_load_si128((const __m128i *)(pSrc1 + i));
-            auto src1 = _mm_load_si128((const __m128i *)(pSrc2 + i));
-
-            auto greater = _mm_subs_epu8(dst1, src1);
-            auto smaller = _mm_subs_epu8(src1, dst1);
-            auto diff = _mm_add_epi8(greater, smaller);
-
-            auto sat = _mm_sub_epi8(diff, v128);
-            auto low = _mm_cmpgt_epi8(sat, lowThresh);
-            auto high = _mm_cmpgt_epi8(sat, highThresh);
-            auto result = _mm_and_si128(diff, low);
-            auto mask = _mm_or_si128(result, high);
-
-            _mm_store_si128((__m128i *)(pDst + i), mask);
-        }
-        pDst += nPitch;
-        pSrc1 += nPitch;
-        pSrc2 += nPitch;
-    }
-
-    if (nWidth > wMod16) {
-        mask_c_op<uint8_t>(pDstSave + wMod16, pSrc1Save + wMod16, pSrc2Save + wMod16, nPitch, nLowThreshold, nHighThreshold, nWidth - wMod16, nHeight, pixel_max);
-    }
-}
-
-#endif // MOTIONMASK_X86
-
-
 typedef struct MotionMaskData {
     VSNode *clip;
     VSVideoInfo vi;
@@ -150,8 +33,8 @@ typedef struct MotionMaskData {
     int nMotionThreshold;
     int nSceneChangeValue;
 
-    decltype(sad_c_op<uint8_t>) *sad_function;
-    decltype(mask_c_op<uint8_t>) *mask_function;
+    SadFunction sad_function;
+    MaskFunction mask_function;
     decltype(memset_c_op<uint8_t>) *memset_function;
 } MotionMaskData;
 
@@ -228,19 +111,14 @@ static void VS_CC motionMaskFree(void *instanceData, VSCore *core, const VSAPI *
 }
 
 
-static void selectFunctions(MotionMaskData *d) {
+static void selectFunctions(MotionMaskData *d, const KernelSet &kernels) {
     if (d->vi.format.bitsPerSample == 8) {
-#ifdef MOTIONMASK_X86
-        d->sad_function = sad_sse2_op;
-        d->mask_function = mask_sse2_op;
-#else
-        d->sad_function = sad_c_op<uint8_t>;
-        d->mask_function = mask_c_op<uint8_t>;
-#endif
+        d->sad_function = kernels.sad8;
+        d->mask_function = kernels.mask8;
         d->memset_function = memset_c_op<uint8_t>;
     } else {
-        d->sad_function = sad_c_op<uint16_t>;
-        d->mask_function = mask_c_op<uint16_t>;
+        d->sad_function = kernels.sad16;
+        d->mask_function = kernels.mask16;
         d->memset_function = memset_c_op<uint16_t>;
     }
 }
@@ -290,6 +168,21 @@ static void VS_CC motionMaskCreate(const VSMap *in, VSMap *out, void *userData, 
 
     if (d.nSceneChangeValue < 0 || d.nSceneChangeValue > 255) {
         vsapi->mapSetError(out, "MotionMask: sc_value must be between 0 and 255 (inclusive).");
+        return;
+    }
+
+
+    int opt = vsapi->mapGetIntSaturated(in, "opt", 0, &err);
+    if (err)
+        opt = -1;
+
+    KernelSet kernels;
+    if (opt < -1 || opt > 3) {
+        vsapi->mapSetError(out, "MotionMask: opt must be between -1 and 3 (inclusive).");
+        return;
+    }
+    if (!selectKernels(opt, &kernels)) {
+        vsapi->mapSetError(out, "MotionMask: the instruction set chosen with opt is not available.");
         return;
     }
 
@@ -346,7 +239,7 @@ static void VS_CC motionMaskCreate(const VSMap *in, VSMap *out, void *userData, 
     d.nSceneChangeValue = d.nSceneChangeValue * pixel_max / 255;
 
 
-    selectFunctions(&d);
+    selectFunctions(&d, kernels);
 
 
     MotionMaskData *data = (MotionMaskData *)malloc(sizeof(d));
@@ -367,5 +260,6 @@ VS_EXTERNAL_API(void) VapourSynthPluginInit2(VSPlugin *plugin, const VSPLUGINAPI
             "th2:int[]:opt;"
             "tht:int:opt;"
             "sc_value:int:opt;"
+            "opt:int:opt;"
             , "clip:vnode;", motionMaskCreate, nullptr, plugin);
 }

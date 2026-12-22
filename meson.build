@@ -1,7 +1,7 @@
 project('MotionMask', 'cpp',
         version: '2',
         default_options: ['cpp_std=c++14', 'buildtype=release'],
-        meson_version: '>=0.46')
+        meson_version: '>=0.48')
 
 
 cxx = meson.get_compiler('cpp')
@@ -51,13 +51,43 @@ sources = [
   'src/MotionMask.cpp',
 ]
 
+kernel_sources = [
+  'src/cpu.cpp',
+  'src/kernels_c.cpp',
+]
+
+# The AVX2 kernels need their own compiler flags; the instruction set is selected at runtime (cpu.cpp).
+simd_libs = []
+
+if host_cpu_family.startswith('x86')
+  kernel_sources += 'src/kernels_sse2.cpp'
+  simd_libs += static_library('kernels_avx2',
+                              'src/kernels_avx2.cpp',
+                              cpp_args: cflags + (is_msvc ? ['/arch:AVX2'] : ['-mavx2']),
+                              gnu_symbol_visibility: 'hidden',
+                              pic: true)
+elif host_cpu_family == 'aarch64'
+  cflags += '-DMOTIONMASK_NEON=1'
+  kernel_sources += 'src/kernels_neon.cpp'
+endif
+
 deps = [
   dependency('vapoursynth', version: '>=55').partial_dependency(includes: true, compile_args: true),
 ]
 
 shared_module('motionmask',
-              sources,
+              sources + kernel_sources,
               dependencies: deps,
+              link_with: simd_libs,
               link_args: ldflags,
+              gnu_symbol_visibility: 'hidden',
               cpp_args: cflags,
               install: true)
+
+# SIMD kernels against the C++ ones: meson test -C build
+kernel_test = executable('kernel_test',
+                         ['test/kernel_test.cpp'] + kernel_sources,
+                         link_with: simd_libs,
+                         cpp_args: cflags,
+                         build_by_default: false)
+test('kernels', kernel_test)
