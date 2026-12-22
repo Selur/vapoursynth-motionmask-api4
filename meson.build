@@ -1,5 +1,5 @@
 project('MotionMask', 'cpp',
-        version: '2',
+        version: '2.1.0',
         default_options: ['cpp_std=c++14', 'buildtype=release'],
         meson_version: '>=0.48')
 
